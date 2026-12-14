@@ -1,0 +1,7 @@
+minimumReleaseAge: 10080
+trustPolicy: no-downgrade
+
+overrides:
+  handlebars: 4.7.10
+  # Releases publish a ZIP to GitHub using the plugins in release.config.js.
+  "semantic-release>@semantic-release/npm": "-"

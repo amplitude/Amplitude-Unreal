@@ -1,3 +1,6 @@
+const { readFileSync, writeFileSync } = require("node:fs");
+const { join } = require("node:path");
+
 module.exports = {
   branches: ["main"],
   plugins: [
@@ -22,27 +25,24 @@ module.exports = {
         changelogFile: "CHANGELOG.md",
       },
     ],
-    [
-      "@google/semantic-release-replace-plugin",
-      {
-        replacements: [
-          {
-            files: ["Amplitude.uplugin"],
-            from: '"VersionName": ".*"',
-            to: '"VersionName": "${nextRelease.version}"',
-            results: [
-              {
-                file: "Amplitude.uplugin",
-                hasChanged: true,
-                numMatches: 1,
-                numReplacements: 1,
-              },
-            ],
-            countMatches: true,
-          },
-        ],
+    {
+      prepare(_, { cwd, nextRelease, logger }) {
+        const descriptor = join(cwd, "Amplitude.uplugin");
+        const contents = readFileSync(descriptor, "utf8");
+        const versionField = /"VersionName": "[^"\r\n]*"/g;
+        if (contents.match(versionField)?.length !== 1) {
+          throw new Error("Expected one VersionName in Amplitude.uplugin");
+        }
+
+        const updated = contents.replace(versionField, `"VersionName": "${nextRelease.version}"`);
+        if (updated === contents) {
+          throw new Error("Amplitude.uplugin already has the release version");
+        }
+
+        writeFileSync(descriptor, updated);
+        logger.log("Updated Amplitude.uplugin to %s", nextRelease.version);
       },
-    ],
+    },
     [
       "@semantic-release/git",
       {
