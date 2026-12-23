@@ -1,0 +1,208 @@
+name: Unreal release
+on:
+  workflow_call:
+    inputs:
+      mode: { required: true, type: string }
+      revision: { required: true, type: string }
+      release_pr: { type: string }
+      prepare_run_id: { type: string }
+      receipt_run_id: { type: string }
+    outputs:
+      release_id:
+        value: 331073158/${{ inputs.prepare_run_id || github.run_id }}
+      outcome:
+        value: >-
+          ${{ jobs.publish.outputs.proof && 'published' ||
+              jobs.prepare.outputs.plan && 'prepared' ||
+              jobs.package.outputs.candidate && 'preview' ||
+              jobs.plan.outputs.proposal == 'null' && 'no-release' || '' }}
+      evidence:
+        value: ${{ jobs.publish.outputs.proof || jobs.prepare.outputs.plan || jobs.package.outputs.candidate || '' }}
+
+permissions: {}
+env:
+  SDK_PUBLISHER_API: ${{ github.workspace }}/publisher/api/v1.mjs
+  SDK_ID: '331073158'
+  MODE: ${{ inputs.mode }}
+  REVISION: ${{ inputs.revision }}
+  RELEASE_PR: ${{ inputs.release_pr }}
+  PREPARE_RUN_ID: ${{ inputs.prepare_run_id }}
+  RECEIPT_RUN_ID: ${{ inputs.receipt_run_id }}
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: { contents: read, actions: read }
+    outputs:
+      artifact: ${{ steps.request.outputs.artifact }}
+      receipt: ${{ steps.receipt.outputs.artifact-id }}
+    steps:
+      - &tooling
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: amplitude/Amplitude-Unreal
+          ref: ${{ job.workflow_sha }}
+          path: tooling
+          persist-credentials: false
+      - &publisher
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with: { ref: '${{ github.sha }}', path: publisher, persist-credentials: false }
+      - &node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with: { node-version: '24', package-manager-cache: false }
+      - id: request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PIN: ${{ job.workflow_sha }}
+          CALLEE: ${{ job.workflow_ref }}
+          PROTECTED: ${{ github.ref_protected }}
+        run: node tooling/scripts/release.mjs request
+      - id: receipt
+        if: inputs.mode == 'publish'
+        uses: &upload actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: release-receipt-331073158
+          path: release-receipt.json
+          if-no-files-found: error
+          retention-days: 30
+
+  # Only this unprivileged job installs and runs semantic-release dependencies.
+  plan:
+    needs: resolve
+    if: inputs.mode == 'dry-run' || inputs.mode == 'prepare'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    outputs:
+      proposal: ${{ steps.plan.outputs.proposal }}
+    steps:
+      - *tooling
+      - *node
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: amplitude/Amplitude-Unreal
+          ref: ${{ inputs.revision }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - working-directory: tooling
+        run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - id: plan
+        working-directory: source
+        run: node ../tooling/scripts/plan.mjs
+
+  package:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      candidate: ${{ steps.candidate.outputs.artifact-id }}
+    steps:
+      - *tooling
+      - *node
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: amplitude/Amplitude-Unreal
+          ref: ${{ inputs.revision }}
+          path: source
+          persist-credentials: false
+      - working-directory: source
+        env:
+          PROPOSAL: ${{ needs.plan.outputs.proposal }}
+        run: node ../tooling/scripts/package.mjs
+      - id: candidate
+        if: needs.plan.outputs.proposal != 'null'
+        uses: *upload
+        with:
+          name: unreal-candidate
+          path: |
+            AmplitudeUnreal.zip
+            candidate.json
+          if-no-files-found: error
+          retention-days: 30
+
+  prepare:
+    needs: package
+    if: github.run_attempt == '1' && inputs.mode == 'prepare' && needs.package.outputs.candidate != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: amplitude-unreal-prepare
+    permissions: { contents: read, actions: read, id-token: write }
+    outputs:
+      plan: ${{ steps.save.outputs.artifact-id }}
+    steps:
+      - *tooling
+      - *publisher
+      - *node
+      - uses: &download actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.package.outputs.candidate }}
+          merge-multiple: true
+          path: candidate
+      - id: token
+        uses: &sts amplitude/actions/octo-sts@a225e85fb977d92a74516d364726e42be4408907 # v0
+        with:
+          domain: octo-sts.ops.amplitude.com
+          scope: amplitude/Amplitude-Unreal
+          identity: sdk-publisher-prepare
+      - id: open
+        env:
+          CANDIDATE_ID: ${{ needs.package.outputs.candidate }}
+          GH_TOKEN: ${{ github.token }}
+          SDK_TOKEN: ${{ steps.token.outputs.token }}
+          PIN: ${{ job.workflow_sha }}
+          CALLEE: ${{ job.workflow_ref }}
+        run: node tooling/scripts/release.mjs prepare
+      - id: save
+        uses: *upload
+        with:
+          name: release-plan-331073158-${{ steps.open.outputs.pr }}
+          path: release-plan.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Mark the recorded PR ready
+        env:
+          PLAN_ID: ${{ steps.save.outputs.artifact-id }}
+          GH_TOKEN: ${{ github.token }}
+          SDK_TOKEN: ${{ steps.token.outputs.token }}
+          PIN: ${{ job.workflow_sha }}
+          CALLEE: ${{ job.workflow_ref }}
+        run: node tooling/scripts/release.mjs ready
+
+  publish:
+    needs: resolve
+    if: github.run_attempt == '1' && (inputs.mode == 'publish' || inputs.mode == 'recover') && needs.resolve.outputs.artifact != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: amplitude-unreal-github
+    permissions: { contents: read, actions: read, id-token: write }
+    outputs:
+      proof: ${{ steps.proof.outputs.artifact-id }}
+    steps:
+      - *tooling
+      - *publisher
+      - *node
+      - uses: *download
+        with:
+          artifact-ids: ${{ needs.resolve.outputs.artifact }}
+          run-id: ${{ inputs.prepare_run_id }}
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: candidate
+      - id: token
+        uses: *sts
+        with:
+          domain: octo-sts.ops.amplitude.com
+          scope: amplitude/Amplitude-Unreal
+          identity: sdk-publisher-release
+      - name: Publish or recover the prepared ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SDK_TOKEN: ${{ steps.token.outputs.token }}
+          RECEIPT_ID: ${{ needs.resolve.outputs.receipt }}
+        run: node tooling/scripts/release.mjs publish
+      - id: proof
+        uses: *upload
+        with: { name: verified-unreal, path: verified.json, if-no-files-found: error, retention-days: 30 }

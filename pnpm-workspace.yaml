@@ -3,5 +3,5 @@ trustPolicy: no-downgrade
 
 overrides:
   handlebars: 4.7.10
-  # Releases publish a ZIP to GitHub using the plugins in release.config.js.
+  # Unreal ships a ZIP on GitHub Releases and needs no npm publishing plugin.
   "semantic-release>@semantic-release/npm": "-"
