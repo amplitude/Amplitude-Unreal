@@ -30,7 +30,20 @@ PR titles should follow [conventional commit standards](https://www.conventional
 
 ### Release [Amplitude Internal]
 
-Releases are managed by [semantic-release](https://github.com/semantic-release/semantic-release). It is a tool that will scan commits since the last release, determine the next [semantic version number](https://semver.org/), publish, and create changelogs.
+Release managers use **Release Amplitude-Unreal** on protected `main` in the private SDK publisher.
+The [reusable workflow](.github/workflows/publisher-release.yml) uses the existing semantic-release
+rules to calculate the version and changelog. It packages the plugin sources, native libraries,
+descriptor and resources without running Unreal Editor.
+Only a prepared release PR can change `VersionName` in `Amplitude.uplugin`.
+
+1. Preview with `dry-run` and the full SHA of the Unreal `main` tip. Stop on `no-release`.
+2. Run `prepare` at that SHA. Check the ZIP and review the changes to `Amplitude.uplugin` and
+   `CHANGELOG.md`. Wait for preparation and the PR checks to pass before squash-merging.
+   If `main` moves first, close the stale PR and prepare again.
+3. Dispatch `publish` manually with the merged PR number. The publisher attaches the exact prepared
+   `AmplitudeUnreal.zip` to the `vX.Y.Z` GitHub Release and verifies the asset before publication.
+4. If a version tag was reserved before a failure, use `recover` with the PR number, prepare run ID
+   and original publish run ID. Preserve the tag, draft and preparation artifacts.
 
 #### Release Conditions [Amplitude Internal]
 
